@@ -121,6 +121,7 @@ export interface CliInfo {
   path: string | null
   launchVia: string | null
   entry: string | null
+  authProblem?: string | null
 }
 
 export interface McpServer {
@@ -167,6 +168,7 @@ export interface Availability {
   provider: ProviderId | null
   blocked: string | null
   rateLimit?: RateLimit | null
+  authProblem?: string | null
 }
 
 export interface UsageSummary {
@@ -230,6 +232,7 @@ export interface HubApi {
   integrations: {
     clis(): Promise<CliInfo[]>
     mcp(cliId?: string): Promise<{ supported: boolean; installed?: boolean; servers: McpServer[]; error?: string }>
+    retryAuth(modelId?: string): Promise<boolean>
   }
   settings: {
     get(): Promise<Settings>

@@ -72,6 +72,21 @@ function seed() {
         s.agents = [...custom, ...seedAgents(installed).filter((t) => !have.has(t.template))]
       }
     }
+
+    // One-time backfill for agents seeded before chains included every
+    // installed CLI. Guarded by a flag so it runs exactly once — if the user
+    // later removes a CLI from a chain on purpose, we must not put it back.
+    if (!s.cliBackfillV1) {
+      for (const a of s.agents) {
+        for (const id of installed) if (!a.chain.includes(id)) a.chain.push(id)
+        // Same CLI-before-API ordering as a fresh seed.
+        a.chain = [
+          ...a.chain.filter((m) => m.startsWith('cli:')),
+          ...a.chain.filter((m) => !m.startsWith('cli:')),
+        ]
+      }
+      s.cliBackfillV1 = true
+    }
   })
 
   usage = new UsageLedger(stores.usage, stores.pricing.get().rates || {})
@@ -300,7 +315,19 @@ function registerIpc() {
 
   /* ---------------------------- integrations --------------------------- */
 
-  ipcMain.handle('hub:integrations:clis', () => detectClis(stores.settings.get()))
+  ipcMain.handle('hub:integrations:clis', () =>
+    detectClis(stores.settings.get()).map((c) => ({
+      ...c,
+      // Surfaced so a signed-out CLI reads as "needs sign-in" rather than
+      // looking available and failing on every turn.
+      authProblem: router.authProblem(c.id),
+    })),
+  )
+
+  ipcMain.handle('hub:integrations:retryAuth', (_e, modelId) => {
+    router.clearAuthNeeded(modelId)
+    return true
+  })
 
   ipcMain.handle('hub:integrations:mcp', async (_e, cliId) =>
     listMcpServers(cliId || 'cli:claude', stores.settings.get()),

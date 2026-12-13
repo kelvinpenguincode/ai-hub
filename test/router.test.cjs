@@ -381,3 +381,50 @@ test('month-to-date rollup marks cost as unknown when any record lacks a rate', 
   assert.equal(mtd.openai.tokens, 200)
   assert.equal(mtd.openai.costKnown, false)
 })
+
+/* ------------------------- credentials ---------------------------------- */
+
+test('a signed-out provider is skipped instead of retried every turn', async () => {
+  let attempts = 0
+  const drivers = {
+    anthropic: {
+      async run() {
+        attempts++
+        throw new ProviderError(KIND.AUTH, 'not logged in')
+      },
+    },
+    openai: stub({ default: {} }),
+  }
+  const { router } = harness({ drivers })
+
+  await run(router, ['claude-opus-5', 'gpt-5.2'])
+  await run(router, ['claude-opus-5', 'gpt-5.2'])
+  await run(router, ['claude-opus-5', 'gpt-5.2'])
+
+  // An auth failure has no cooldown — without a sticky flag this would be
+  // retried on every single turn and fail every time.
+  assert.equal(attempts, 1, 'should not keep retrying a credential that was rejected')
+  assert.equal(router.blockedReason('claude-opus-5'), 'needs sign-in')
+  assert.match(router.authProblem('claude-opus-5'), /not logged in/)
+})
+
+test('signing in clears the block', async () => {
+  const drivers = { anthropic: stub({ default: {} }) }
+  const { router } = harness({ drivers })
+  router.authNeeded.set('claude-opus-5', 'not logged in')
+
+  router.clearAuthNeeded('claude-opus-5')
+  assert.equal(router.blockedReason('claude-opus-5'), null)
+
+  const res = await run(router, ['claude-opus-5'])
+  assert.equal(res.modelId, 'claude-opus-5')
+})
+
+test('a successful turn clears a stale sign-in block', async () => {
+  const drivers = { anthropic: stub({ default: {} }) }
+  const { router } = harness({ drivers })
+  router.authNeeded.set('claude-opus-5', 'stale')
+  router.clearAuthNeeded('claude-opus-5')
+  await run(router, ['claude-opus-5'])
+  assert.equal(router.authProblem('claude-opus-5'), null)
+})

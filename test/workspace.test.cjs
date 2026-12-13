@@ -178,3 +178,32 @@ test('template ids are unique', () => {
   const ids = TEMPLATES.map((t) => t.id)
   assert.equal(new Set(ids).size, ids.length)
 })
+
+test('every installed CLI appears in every chain', () => {
+  // The bug this guards: a template naming only some CLIs left a working
+  // provider unused, which reads as "why does it only have Claude?".
+  const agents = seedAgents(['cli:claude', 'cli:copilot', 'cli:gemini'])
+  for (const a of agents) {
+    for (const cli of ['cli:claude', 'cli:copilot', 'cli:gemini']) {
+      assert.ok(a.chain.includes(cli), `${a.name} is missing ${cli}`)
+    }
+  }
+})
+
+test('CLIs stay ahead of API models in the chain', () => {
+  const agents = seedAgents(['cli:claude', 'cli:copilot', 'cli:gemini'])
+  for (const a of agents) {
+    const lastCli = a.chain.reduce((acc, m, i) => (m.startsWith('cli:') ? i : acc), -1)
+    const firstApi = a.chain.findIndex((m) => !m.startsWith('cli:'))
+    if (firstApi !== -1) {
+      assert.ok(lastCli < firstApi, `${a.name} puts an API model before a CLI: ${a.chain.join(' > ')}`)
+    }
+  }
+})
+
+test('an uninstalled CLI is never injected', () => {
+  const agents = seedAgents(['cli:claude'])
+  for (const a of agents) {
+    assert.ok(!a.chain.includes('cli:codex'), `${a.name} chained a CLI that is not installed`)
+  }
+})

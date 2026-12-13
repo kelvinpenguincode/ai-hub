@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('hub', {
   integrations: {
     clis: () => ipcRenderer.invoke('hub:integrations:clis'),
     mcp: (cliId) => ipcRenderer.invoke('hub:integrations:mcp', cliId),
+    retryAuth: (modelId) => ipcRenderer.invoke('hub:integrations:retryAuth', modelId),
   },
 
   settings: {

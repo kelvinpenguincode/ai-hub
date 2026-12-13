@@ -33,6 +33,14 @@ class Router {
     this.cooldowns = new Map()
     /** @type {Map<string, {status:string|null, resetsAt:number|null, window:string|null}>} */
     this.rateLimits = new Map()
+    /**
+     * Models whose credentials were rejected. Unlike a rate limit this will
+     * not fix itself with time, so a cooldown is the wrong tool: without a
+     * sticky flag a signed-out CLI reports "ready", gets tried on every turn,
+     * and fails every time. Cleared by a successful turn.
+     * @type {Map<string, string>} modelId -> reason
+     */
+    this.authNeeded = new Map()
   }
 
   /** Last known subscription-window state for a model, if it reports one. */
@@ -56,6 +64,16 @@ class Router {
 
   clearCooldown(modelId) {
     this.cooldowns.delete(modelId)
+  }
+
+  /** Called when the user says they've fixed the credentials. */
+  clearAuthNeeded(modelId) {
+    if (modelId) this.authNeeded.delete(modelId)
+    else this.authNeeded.clear()
+  }
+
+  authProblem(modelId) {
+    return this.authNeeded.get(modelId) || null
   }
 
   _apiKeyFor(providerId) {
@@ -95,6 +113,7 @@ class Router {
     if (model.provider !== 'cli' && !this._apiKeyFor(model.provider)) {
       return 'no API key'
     }
+    if (this.authNeeded.has(modelId)) return 'needs sign-in'
     const cd = this.cooldownFor(modelId)
     if (cd) {
       const secs = Math.ceil((cd.until - Date.now()) / 1000)
@@ -115,6 +134,7 @@ class Router {
         provider: model?.provider || null,
         blocked: this.blockedReason(modelId),
         rateLimit: this.rateLimitFor(modelId),
+        authProblem: this.authProblem(modelId),
       }
     })
   }
@@ -190,8 +210,10 @@ class Router {
           onTool,
         })
 
-        // A clean run means whatever cooldown we had was stale.
+        // A clean run means whatever cooldown or sign-in problem we recorded
+        // was stale.
         this.clearCooldown(modelId)
+        this.authNeeded.delete(modelId)
 
         const rec = this.usage.record({
           provider: model.provider,
@@ -225,6 +247,7 @@ class Router {
 
         if (pe.kind === KIND.ABORTED) throw pe
 
+        if (pe.kind === KIND.AUTH) this.authNeeded.set(modelId, pe.message)
         if (pe.cooldownMs > 0) {
           this.cooldowns.set(modelId, { until: Date.now() + pe.cooldownMs, reason: pe.kind })
         }

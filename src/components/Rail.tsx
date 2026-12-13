@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { Agent, Availability, FileEntry, McpServer, Settings, UsageSummary } from '../types'
+import type { Agent, Availability, CliInfo, FileEntry, McpServer, Settings, UsageSummary } from '../types'
 
 type Pane = 'chain' | 'files' | 'docs' | 'integrations'
 
@@ -59,15 +59,21 @@ export default function Rail({
   const [docs, setDocs] = useState<FileEntry[]>([])
   const [servers, setServers] = useState<McpServer[] | null>(null)
   const [mcpBusy, setMcpBusy] = useState(false)
+  const [clis, setClis] = useState<CliInfo[]>([])
 
   useEffect(() => {
     let alive = true
     const load = async () => {
       if (!agent) return
-      const [a, s] = await Promise.all([window.hub.availability(agent.chain), window.hub.usage.summary({})])
+      const [a, s, c] = await Promise.all([
+        window.hub.availability(agent.chain),
+        window.hub.usage.summary({}),
+        window.hub.integrations.clis(),
+      ])
       if (!alive) return
       setChain(a)
       setSummary(s)
+      setClis(c)
     }
     void load()
     const t = setInterval(load, 5000)
@@ -251,7 +257,40 @@ export default function Rail({
         )}
 
         {pane === 'integrations' && (
-          <section>
+          <>
+            <section>
+              <h4>Providers on this computer</h4>
+              {clis.map((c) => {
+                const state = !c.installed ? 'error' : c.authProblem ? 'needs-auth' : 'connected'
+                return (
+                  <div className={`integ ${state}`} key={c.id} title={c.path || 'not found on PATH'}>
+                    <span className="dot" />
+                    <span className="nm">{c.label}</span>
+                    <span className="mt">
+                      {!c.installed ? 'not installed' : c.authProblem ? 'needs sign-in' : 'ready'}
+                    </span>
+                  </div>
+                )
+              })}
+              {clis.some((c) => c.authProblem) && (
+                <button
+                  className="tiny"
+                  style={{ width: '100%', marginTop: 6 }}
+                  onClick={async () => {
+                    await window.hub.integrations.retryAuth()
+                    setClis(await window.hub.integrations.clis())
+                  }}
+                >
+                  I've signed in — re-check
+                </button>
+              )}
+              <div style={{ color: 'var(--dim)', fontSize: 11.5, marginTop: 9, lineHeight: 1.6 }}>
+                A CLI that needs sign-in is skipped rather than retried on every turn. Sign in with that
+                tool directly, then re-check.
+              </div>
+            </section>
+
+            <section>
             <h4>
               Integrations
               <button className="ghost tiny" style={{ float: 'right' }} onClick={() => void loadMcp()}>
@@ -278,7 +317,8 @@ export default function Rail({
               Integrations are configured in the CLI, which already handles their transport and auth. This
               panel reads that configuration rather than keeping a second copy.
             </div>
-          </section>
+            </section>
+          </>
         )}
       </div>
     </aside>

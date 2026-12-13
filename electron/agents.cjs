@@ -118,6 +118,18 @@ function seedAgents(installedCliIds) {
   const available = new Set(installedCliIds)
   return TEMPLATES.map((t) => {
     const chain = t.chain.filter((m) => !m.startsWith('cli:') || available.has(m))
+
+    // Every installed CLI belongs in every chain. A template that names only
+    // some of them would leave a working provider unused for no reason the
+    // user can see — "why does it only have Claude and Copilot?".
+    for (const id of available) if (!chain.includes(id)) chain.push(id)
+
+    // CLIs ahead of API models, always. Subscription turns are already paid
+    // for; falling back to a metered key while a working CLI sits further
+    // down the chain spends money for nothing. Stable, so the template's
+    // ordering within each group is preserved.
+    const ordered = [...chain.filter((m) => m.startsWith('cli:')), ...chain.filter((m) => !m.startsWith('cli:'))]
+
     return {
       id: t.id,
       name: t.name,
@@ -127,7 +139,7 @@ function seedAgents(installedCliIds) {
       system: t.system,
       // Never hand back an empty chain; fall back to the template's order so
       // the agent explains what's missing instead of silently having nothing.
-      chain: chain.length ? chain : t.chain,
+      chain: ordered.length ? ordered : t.chain,
       params: { ...t.params },
       workspace: null,
       needsWorkspace: t.needsWorkspace,
