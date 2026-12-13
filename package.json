@@ -1,0 +1,44 @@
+{
+  "name": "ai-hub",
+  "private": true,
+  "version": "0.1.0",
+  "description": "One desktop app for Claude, ChatGPT, Gemini and Copilot — tabs, usage meters, and automatic failover between models.",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "setup": "node scripts/ensure-electron.cjs",
+    "postinstall": "node scripts/ensure-electron.cjs",
+    "dev": "npm run setup && concurrently -k -n vite,electron -c cyan,magenta \"vite\" \"wait-on tcp:5173 && electron .\"",
+    "build": "vite build",
+    "start": "npm run setup && npm run build && electron .",
+    "test": "node --test test/",
+    "typecheck": "tsc --noEmit",
+    "dist": "npm run build && electron-builder --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.110.0",
+    "@google/genai": "^1.0.0",
+    "openai": "^4.104.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "electron": "^34.0.0",
+    "electron-builder": "^25.1.8",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true,
+    "electron@34.5.8": true,
+    "protobufjs@7.6.6": true,
+    "@google/genai@1.52.0": true
+  }
+}

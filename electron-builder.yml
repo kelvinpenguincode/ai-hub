@@ -1,0 +1,55 @@
+appId: com.kelvinpenguincode.aihub
+productName: AI Hub
+copyright: Copyright © 2026
+
+directories:
+  output: release
+  buildResources: build
+
+# Exclusion-style rather than an allowlist: electron-builder already prunes
+# node_modules to production dependencies, and an allowlist risks silently
+# dropping a runtime file (the provider SDKs are required at run time).
+files:
+  - '!src/**'
+  - '!test/**'
+  - '!scripts/**'
+  - '!.github/**'
+  - '!**/*.ts'
+  - '!**/*.tsx'
+  - '!**/*.mts'
+  - '!**/*.map'
+  - '!*.md'
+  - '!tsconfig*.json'
+  - '!electron-builder.yml'
+
+asar: true
+
+win:
+  # nsis = installer, zip = unpack-and-run for anyone who would rather not
+  # run an installer from an unknown publisher.
+  target:
+    - nsis
+    - zip
+  icon: build/icon.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AI Hub
+
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+  icon: build/icon.png
+
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Utility
+  icon: build/icon.png

@@ -1,0 +1,7 @@
+# Normalise to LF everywhere. CI runs the workflows' shell steps on Linux, and
+# CRLF inside a `run:` block makes bash fail with "$'\r': command not found".
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary
