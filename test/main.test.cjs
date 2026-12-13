@@ -41,6 +41,9 @@ const fakeElectron = {
       this.webContents = {
         send: (channel, payload) => sent.push({ channel, payload }),
         setWindowOpenHandler: () => {},
+        // main attaches diagnostic listeners (console-message, did-fail-load,
+        // render-process-gone) so renderer crashes aren't a silent blank window.
+        on: () => {},
       }
     }
     static getAllWindows() {
@@ -229,6 +232,87 @@ test('a failed turn still persists the partial and reports the attempts', async 
   const onDisk = JSON.parse(fs.readFileSync(path.join(userData, 'conversations.json'), 'utf8'))
   const saved = onDisk.items.find((c) => c.id === conv.id)
   assert.equal(saved.messages.length, 2, 'the failed turn is recorded, not dropped')
+})
+
+test('tool activity reaches the UI and is saved with the message', async () => {
+  // Emits the exact event shapes Claude Code produces for a tool call,
+  // including an MCP-namespaced one.
+  const script = `
+    process.stdin.resume();
+    process.stdin.on('end', () => {
+      const w = o => process.stdout.write(JSON.stringify(o) + '\\n');
+      w({type:'assistant', message:{content:[
+        {type:'tool_use', id:'t1', name:'Read', input:{file_path:'/p/a.ts'}}
+      ]}});
+      w({type:'user', message:{content:[
+        {type:'tool_result', tool_use_id:'t1', is_error:false, content:'ok'}
+      ]}});
+      w({type:'assistant', message:{content:[
+        {type:'tool_use', id:'t2', name:'mcp__Roblox_Studio__insert_model', input:{name:'Tree'}}
+      ]}});
+      w({type:'assistant', message:{content:[{type:'text', text:'done'}]}});
+      w({type:'result', usage:{input_tokens:5, output_tokens:2}, total_cost_usd: 0.0042});
+    });
+  `
+  // Uses its own agent and CLI slot: an earlier test deliberately exhausts
+  // cli:claude, and that cooldown is supposed to persist — so this test must
+  // not depend on it being clear.
+  await invoke('hub:settings:patch', {
+    cli: { 'cli:codex': { command: process.execPath, args: ['-e', script], format: 'ndjson' } },
+  })
+  await invoke('hub:agents:save', {
+    id: 'test-tools-agent',
+    name: 'Tool test',
+    system: '',
+    chain: ['cli:codex'],
+    params: { permissions: 'read' },
+  })
+  const conv = await invoke('hub:conv:create', { agentId: 'test-tools-agent' })
+  const res = await invoke('hub:send', { conversationId: conv.id, content: 'go' })
+
+  const done = await waitFor(() => {
+    const ok = sent.find((e) => e.channel === 'hub:done' && e.payload.streamId === res.streamId)
+    if (ok) return ok
+    const bad = sent.find((e) => e.channel === 'hub:error' && e.payload.streamId === res.streamId)
+    if (bad) throw new Error(`turn failed: ${bad.payload.message.error}`)
+    return null
+  })
+
+  const live = sent.filter((e) => e.channel === 'hub:tool' && e.payload.streamId === res.streamId)
+  assert.ok(live.length >= 3, 'tool events should stream as they happen')
+
+  const tools = done.payload.message.tools
+  assert.equal(tools.length, 2)
+  assert.equal(tools[0].tool, 'Read')
+  assert.equal(tools[0].target, '/p/a.ts')
+  assert.equal(tools[0].done, true, 'the result should close out the matching call')
+
+  // The integration is named, not shown as an opaque mcp__ identifier.
+  assert.equal(tools[1].server, 'Roblox Studio')
+  assert.equal(tools[1].tool, 'insert_model')
+
+  // The CLI priced the turn itself; that figure is used rather than a guess.
+  assert.equal(done.payload.message.costUsd, 0.0042)
+  assert.match(done.payload.message.content, /done/)
+})
+
+test('a workspace that no longer exists fails clearly instead of running elsewhere', async () => {
+  const settings = await invoke('hub:settings:patch', {
+    cli: {
+      'cli:claude': {
+        command: process.execPath,
+        args: ['-e', 'process.stdin.resume();process.stdin.on("end",()=>process.stdout.write("x"))'],
+        format: 'text',
+      },
+    },
+  })
+  const cliAgent = settings.agents.find((a) => a.chain[0] === 'cli:claude')
+  const conv = await invoke('hub:conv:create', { agentId: cliAgent.id })
+  await invoke('hub:conv:update', { id: conv.id, patch: { workspace: path.join(userData, 'no-such-dir') } })
+
+  const res = await invoke('hub:send', { conversationId: conv.id, content: 'hi' })
+  const err = await waitFor(() => sent.find((e) => e.channel === 'hub:error' && e.payload.streamId === res.streamId))
+  assert.match(err.payload.message.error, /Workspace folder not found/)
 })
 
 test('availability explains why each chain entry is unusable', async () => {

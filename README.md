@@ -1,252 +1,272 @@
 # AI Hub
 
-One desktop app for Claude, ChatGPT, Gemini and Copilot. Tabs and saved chats like
-Claude Desktop, but every conversation runs against an **agent** that owns an ordered
-chain of models — and when the first model is rate-limited, out of quota, or past a
-budget you set, the next one takes the turn automatically.
+A desktop app for running **AI agents** across Claude, ChatGPT, Gemini and Copilot —
+with tabs and saved threads like Claude Desktop, plus the things a chat window
+can't do: agents with roles and permissions, a workspace folder they actually read
+and write, your local integrations (Roblox Studio, Figma, Notion, Drive…), and
+automatic failover when a model runs out.
+
+It works on **CLI subscriptions** — no API keys required. If you already use
+`claude`, `copilot` or `gemini` from a terminal, the app drives those and your turns
+bill against the subscription you already pay for.
 
 ```
-┌───────────┬──────────────────────────────────────┬──────────────────┐
-│ Chats     │  tabs ─────────────────────────────  │ Failover chain   │
-│           │                                      │  1 Opus 5  ready │
-│ • Refactor│  You: ...                            │  2 GPT-5.2 ready │
-│ • Research│  Claude Opus 5: ...                  │  3 Gemini  ready │
-│ • Scratch │     1,204 in / 318 out · $0.0142     │                  │
-│           │                                      │ This month       │
-│ Usage     │  [ message                    Send ] │  Claude $4.12/20 │
-│ Settings  │  Agent: Coding ▾                     │  ChatGPT 61k tok │
-└───────────┴──────────────────────────────────────┴──────────────────┘
+┌──────────┬──────────────────────────────────────────┬──────────────────┐
+│ AGENTS   │  Planner  ·  can edit files  ·  ~/game   │ Models  Files    │
+│ ◈ Planner│                                          │ Docs    Apps     │
+│ ⬢ Coder  │  You: plan the combat system             │                  │
+│ ◆ Market.│  ◂ Read    design/combat.md              │ 1 claude   ready │
+│ ◎ Resrch.│  ▸ Write   PLAN.md                       │ 2 Opus 5   no key│
+│ ● General│  ◇ Roblox Studio  insert_model           │ 3 copilot  ready │
+│          │  Planner: Written to PLAN.md — three …   │                  │
+│ THREADS  │     1,204 in / 318 out · $0.0142         │ Claude  $4.12/20 │
+│ • Combat │  [ message                       Send ]  │ 5h window → 4:00 │
+└──────────┴──────────────────────────────────────────┴──────────────────┘
 ```
 
-## Just want to use it?
+## Quick start
 
-Grab the installer for your platform from the
-[**Releases**](../../releases/latest) page — it bundles Electron, Node and the app,
-so there is nothing to install first. Then open **Settings → API keys** and paste
-whichever keys you have. Providers you haven't configured are skipped by the router
-rather than erroring, so the app is useful with one key and better with four.
+Grab the installer from [**Releases**](../../releases/latest) — it bundles
+everything, so there's nothing to install first.
 
-The builds are unsigned, so the OS will warn the first time: on Windows, SmartScreen →
-*More info* → *Run anyway*; on macOS, right-click the app → *Open*.
+On first launch the app detects which AI CLIs you have and builds its agents around
+them. If you also want API models, add keys under **Settings → API keys**; providers
+you don't configure are skipped automatically rather than erroring.
+
+## Agents
+
+An agent is a **role**: its own instructions, an ordered model chain, a permission
+level, and optionally a folder it works in. Five ship by default:
+
+| | Role | What it's for |
+|---|---|---|
+| ◈ | **Planner** | Turns a goal into a numbered plan and keeps `PLAN.md` updated |
+| ⬢ | **Coder** | Reads and edits code in your workspace |
+| ◆ | **Marketing** | Positioning and copy, written to documents you can edit |
+| ◎ | **Researcher** | Looks things up, separates verified from inferred |
+| ● | **General** | Everyday assistant — read-only |
+
+Add more from **New agent**, and edit anything (prompt, chain, permissions, effort)
+in Settings → Agents.
+
+### Permissions are per agent, and default to read-only
+
+An assistant that can silently edit files or run shell commands is a materially
+different thing from one that can read them, so that capability is granted
+deliberately rather than inherited:
+
+- **Read only** — can look at files, cannot change them. The default.
+- **Can edit files** — confined to the workspace folder.
+- **Full access** — can also run shell commands. Opt-in, behind a warning.
+
+The current level is always visible in the bar above the conversation, so an agent
+that can change your files never looks like one that can't.
+
+## Workspace
+
+Point a thread at a folder and that becomes the agent's working directory. This is
+what makes "read my project" and "write the plan to a file" act on real files rather
+than producing text about them.
+
+The right-hand rail then shows:
+
+- **Files** — browse the folder; click a text file to read or edit it
+- **Docs** — every `.md` / `.txt` in the project, newest first, so plans and notes
+  collect somewhere you can find them
+- **Models** — the failover chain with live status, and your spend this month
+- **Apps** — your MCP integrations and whether they're connected
+
+Everything the agent touches appears in the transcript as it happens — files read,
+files written, commands run, integrations called.
+
+## Integrations
+
+Your MCP integrations show up automatically. When an agent calls one, the activity
+line names it (`◇ Roblox Studio  insert_model`) rather than showing an opaque
+`mcp__…` identifier.
+
+Integrations are configured in the CLI (`claude mcp add …`), not here, and that's
+deliberate: those tools already implement MCP transport, OAuth refresh and tool
+dispatch. A second copy inside this app would be a worse one that drifts out of
+sync. The app reads that configuration and surfaces it.
+
+## Failover
+
+Each agent has an ordered chain. Before a turn, every entry is checked — a model is
+skipped if it has no key, is in a cooldown, or is over a budget you set. The first
+usable one takes the turn; if it fails, the chain advances.
+
+Two rules matter more than the rest, and both are enforced in code and covered by
+tests:
+
+**A bad request is never failed over.** A `400` means the request itself is wrong,
+so retrying it across three more providers burns all of them and buries the real
+error. Only conditions about *this provider right now* — rate limits, quota, auth,
+`5xx`, network errors, content refusals — advance the chain.
+
+**No model switch once output has started.** Continuing from model B mid-sentence
+would splice two different responses together with nothing to indicate it. After
+first output a failure is reported with the partial kept, and you decide.
+
+### Subscription limits are a real signal
+
+The Claude CLI reports its own subscription window. When a five-hour limit is
+reached the app fails over and stays cooled down **until the window actually
+resets** — and the rail shows the reset time. That's the genuine "this one ran out,
+switch" signal for subscription users, rather than guessing from error text.
+
+## Usage and cost
+
+Token counts come from the providers themselves. Cost is shown **only where it's
+known**:
+
+- The **Claude CLI prices each turn against your real account**, so that figure is
+  used directly rather than multiplying tokens by a rate table.
+- **Copilot** reports AI Credits and tokens, which are read from its output.
+- API models use rates you configure. Anthropic rates ship pre-filled; OpenAI,
+  Gemini and Copilot are intentionally blank, because inventing a rate and showing
+  it as a dollar figure is worse than showing nothing.
+
+An unpriced model reads `—`, never `$0.00`. Those are very different claims.
+
+Budgets are how "when one runs out, switch" works for metered keys: declare a
+monthly ceiling in dollars or tokens and the router skips that provider once it's
+reached.
+
+## Using CLI subscriptions
+
+The app shells out to `claude`, `codex`, `gemini` or `copilot`. Presets were derived
+from each CLI's actual `--help` and verified by running them:
+
+| CLI | How it's driven |
+|---|---|
+| `claude` | `-p --output-format stream-json --verbose`, prompt on stdin, system prompt via `--append-system-prompt`. Reports tool calls, real cost and subscription limits. |
+| `gemini` | `-o stream-json -p <prompt>` |
+| `copilot` | `-p <prompt>` — its stdin is *context*, not the prompt |
+| `codex` | `exec <prompt>` |
+
+**No shell is ever involved.** The binary is resolved against `PATH` directly, and
+npm's Windows `.cmd` shims are unwrapped to the JavaScript entry point they point
+at so they run via `node`. That matters for correctness as much as safety: going
+through `cmd.exe` would make it re-parse our arguments, and a prompt containing `&`,
+`|`, `^` or `>` would be mangled. Where a prompt *can't* be passed without an
+interpreter re-parsing it, the driver refuses rather than hoping the quoting holds.
+
+Argv templates stay editable in Settings → Local CLIs, because CLI flags drift
+between releases. If a CLI stops emitting `stream-json`, the app shows the raw
+output rather than losing your response, and says why the token counts are empty.
 
 ## Developing
 
 ```bash
 npm install
 npm run dev      # Vite + Electron with hot reload
-# or
-npm start        # production build, then launch
-npm test         # 47 behavioural tests, no network needed
+npm test         # 70 tests, no network needed
+npm run dist     # installer for the current platform
 ```
 
-Node 20+ required. `npm install` handles the Electron binary itself (see
-[Install notes](#install-notes) for why that is not automatic).
+Node 20+. `npm install` handles the Electron binary itself — see
+[Install notes](#install-notes).
 
-### Building installers
-
-```bash
-npm run dist          # current platform
-npm run dist:win      # or :mac / :linux
-```
-
-Output lands in `release/`. Cross-platform builds are easier to get from CI — push a
-tag and the [Release workflow](.github/workflows/release.yml) builds Windows, macOS
-and Linux in parallel and attaches them to a GitHub Release:
+Push a tag and CI builds Windows, macOS and Linux installers and attaches them to a
+release:
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-You can also run it from the Actions tab without tagging, which produces the same
-installers as downloadable run artifacts.
-
-> **Building on Windows locally** needs symlink permission, because electron-builder's
-> code-signing bundle contains macOS symlinks. Without it you'll see *"Cannot create
-> symbolic link: A required privilege is not held by the client"*. Turn on
-> Settings → System → For developers → **Developer Mode**, or just let CI build it.
-
-## How failover actually works
-
-Each agent has a chain. Before a turn, every entry is checked and a model is skipped
-when it has no key, is inside a cooldown, or is over its monthly budget. The first
-usable model takes the turn. If it fails, the router moves down the chain.
-
-Two rules matter more than the rest, and both are enforced in code (and tested):
-
-**A bad request is never failed over.** A `400` means the request itself is wrong, so
-retrying it on three more providers just burns all of them and buries the real error
-behind "all providers failed". Only conditions that are about *this provider right
-now* — `429`, `402`, `401/403`, `5xx`, network errors, content refusals — advance the
-chain.
-
-**No model switch after output has started.** Once tokens from model A are on screen,
-continuing from model B would splice two different responses together mid-sentence
-with nothing to indicate it happened. After first output a failure is reported with
-the partial response kept, and you decide whether to retry.
-
-Rate-limit responses put the model in a cooldown (honouring `Retry-After` when the
-provider sends one), so a 429 at 10:00 doesn't mean re-hitting the same wall on every
-message until 10:05. The right-hand rail shows the live countdown.
-
-## Usage and cost
-
-Token counts come from the providers themselves — Anthropic's `usage` block, OpenAI's
-`stream_options: {include_usage: true}` final chunk, Gemini's `usageMetadata`.
-
-Cost is shown **only where a rate is configured**. Anthropic rates ship pre-filled
-from published API pricing; OpenAI, Gemini and Copilot are intentionally blank,
-because inventing a rate and rendering it as a dollar figure is worse than showing
-nothing. An unpriced model reads `—`, never `$0.00` — those are very different claims.
-Fill in your own under **Settings → Rates & budgets** and the cost meters light up.
-
-Budgets are how "when one runs out, switch to the next" works for metered API keys.
-Providers rarely warn you before you hit a wall, so you declare a monthly ceiling in
-dollars or tokens and the router skips that provider once it's reached.
-
-## Model capabilities are not uniform, and that's handled
-
-The drivers don't share one request shape, because they can't. On Claude Opus 5,
-Sonnet 5, Opus 4.8 and Fable 5, `temperature` is **rejected with a 400**, not ignored —
-so an agent with a temperature set has it dropped for those models and applied to the
-others in the same chain. Likewise `thinking.budget_tokens` is removed on those models,
-Fable 5 rejects any explicit thinking config at all, and disabling thinking is only
-legal at effort `high` or below. Each model carries a `caps` record in
-`electron/catalog.cjs` and the body is built against it.
-
-If a provider rejects a parameter anyway (OpenAI's reasoning models move faster than
-any hard-coded list), the OpenAI driver strips the specific parameter named in the
-error and retries once, then tells you what it dropped.
-
-## Using your subscriptions instead of API keys
-
-The **Local CLI** provider shells out to `claude`, `codex`, `gemini` or `copilot`, so
-those turns bill against your existing subscription rather than a metered key. The
-"Subscription only (CLI)" agent is set up this way out of the box.
-
-Three things worth knowing:
-
-- **The prompt goes in on stdin, never on the command line.** A prompt containing
-  quotes, backticks or `&&` therefore cannot alter the command that runs. There is no
-  shell involved either: the binary is resolved against `PATH` explicitly (including
-  Windows `PATHEXT`, with `.cmd`/`.bat`/`.ps1` launched through a named interpreter).
-- **Argv templates are editable**, not baked in, because CLI flags drift between
-  releases. If a CLI stops returning `stream-json`, the app emits the raw output rather
-  than losing your response and tells you to check the template.
-- **Only the `claude` preset reports token counts.** The others are unmetered and show
-  `—`. That's a limitation of those CLIs, not a bug here.
-
-## GitHub Copilot
-
-There's no officially documented public Copilot chat API for third-party desktop apps,
-so there's no way for this app to ship a working Copilot driver out of the box. Two
-routes are supported, both opt-in:
-
-1. **The `copilot` CLI**, via the Local CLIs tab — uses your existing subscription.
-2. **An OpenAI-compatible endpoint** you're entitled to use, set under Settings →
-   Copilot endpoint.
-
-Check that whichever route you pick is permitted by your Copilot plan's terms.
+> **Building on Windows locally** needs symlink permission (electron-builder's
+> code-signing bundle contains macOS symlinks). Turn on Settings → System → For
+> developers → **Developer Mode**, or let CI build it.
 
 ## Where your data lives
 
-Everything is local, under Electron's `userData` directory:
+All local, under Electron's `userData` directory: `conversations.json`,
+`usage.json`, `settings.json`, `pricing.json`, and `keys.enc`.
 
-| File                 | Contents                                     |
-| -------------------- | -------------------------------------------- |
-| `conversations.json` | Chat history                                 |
-| `usage.json`         | Per-turn token and cost records              |
-| `settings.json`      | Agents, budgets, CLI config                  |
-| `pricing.json`       | Your per-model rates                         |
-| `keys.enc`           | API keys, encrypted via the OS keychain      |
+API keys are encrypted with the OS keychain (DPAPI on Windows, scoped to your
+account) and are **write-only across the IPC boundary** — the UI can set or clear a
+key and ask whether one exists, but no code path returns a key to the renderer. If
+the keychain is unavailable the app refuses to store keys rather than writing
+plaintext secrets to disk; set the provider env vars instead, which are read as a
+fallback.
 
-Keys are encrypted with Electron `safeStorage` (DPAPI on Windows, scoped to your user
-account) and are **write-only across the IPC boundary** — the UI can set and clear a
-key and ask whether one exists, but there is no code path that returns a key value to
-the renderer. If the OS keychain is unavailable the app refuses to store keys rather
-than silently writing plaintext secrets to disk; use the provider env vars instead
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), which are also read as a
-fallback so an existing shell setup works with no configuration.
-
-Writes go through a temp file and a rename, so a crash mid-write can't leave a
-truncated JSON file that fails to parse on next launch.
+Workspace file access is confined to the chosen folder: every path from the renderer
+is resolved and checked against the root before any read or write, so `..` or an
+absolute path can't walk out.
 
 ## Architecture
 
 ```
 electron/
-  main.cjs              window, IPC, turn orchestration
-  preload.cjs           the renderer's entire API surface
-  router.cjs            chain selection, cooldowns, budget gates   ← the core
-  catalog.cjs           models, pricing, per-model capability flags
-  usage.cjs             usage ledger and rollups
-  keys.cjs              safeStorage-encrypted key vault
-  store.cjs             atomic JSON persistence
+  main.cjs            window, IPC, turn orchestration
+  preload.cjs         the renderer's entire API surface
+  router.cjs          chain selection, cooldowns, budgets    ← the core
+  agents.cjs          role templates
+  catalog.cjs         models, pricing, per-model capabilities
+  workspace.cjs       sandboxed file access for the workspace
+  integrations.cjs    CLI + MCP discovery
+  usage.cjs           usage ledger
+  keys.cjs            encrypted key vault
   providers/
-    errors.cjs          error -> failover decision
-    anthropic.cjs  openai.cjs  google.cjs  cli.cjs
-src/                    React renderer (Vite)
-scripts/
-  ensure-electron.cjs   works around Electron's broken installer on Node 24+
-  make-icon.cjs         generates build/icon.png from code
-test/                   47 tests: node --test test/
-.github/workflows/      CI, and cross-platform installer builds
+    errors.cjs        error -> failover decision
+    cli.cjs           local CLIs: launch, stream, tools, limits
+    anthropic.cjs  openai.cjs  google.cjs
+src/                  React renderer (Vite)
+scripts/              Electron bootstrap, icon generation
+test/                 70 tests: node --test test/
 ```
 
-The main process is plain CommonJS and is **not bundled** — only the renderer goes
-through Vite. That's deliberate: it removes a build step that can break, and it keeps
-the provider drivers directly readable and runnable under `node --test`. The SDKs are
-loaded with dynamic `import()` so CommonJS main can consume ESM-only packages.
+The main process is plain CommonJS and **not bundled** — only the renderer goes
+through Vite. That removes a build step that can break and keeps the drivers
+directly runnable under `node --test`. SDKs load via dynamic `import()` so CommonJS
+main can consume ESM-only packages.
 
-`Router` takes an injectable `drivers` map, which is how the failover rules are tested
-without touching a network.
+### Model capabilities are not uniform
+
+The drivers don't share one request shape, because they can't. On Claude Opus 5,
+Sonnet 5, Opus 4.8 and Fable 5, `temperature` is **rejected with a 400**, not
+ignored — so an agent with a temperature set has it dropped for those models and
+applied to the others in the same chain. Fable 5 rejects any explicit thinking
+config; disabling thinking is only legal at effort `high` or below. Each model
+carries a capability record in `catalog.cjs` and the request is built against it.
 
 ## Tests
 
-`npm test` runs 47 tests covering the parts where being wrong is expensive, with no network and no
-Electron (the `electron` module is stubbed, so the real main process boots and a full
-turn runs end to end against a local subprocess):
+`npm test` covers the parts where being wrong is expensive, with no network and no
+Electron (the `electron` module is stubbed, so the real main process boots and full
+turns run end to end against local subprocesses):
 
-- Request shaping per model — temperature dropped where it 400s, kept where it's
-  accepted; Fable 5 sending no thinking config; `max_tokens` clamped
-- Error classification — 429 with `Retry-After`, 400 as fatal, network as transient
-- Routing — fall-through, cooldown skipping, budget skipping, key-missing skipping,
-  no-splice-after-output, cancellation never becoming a failover
-- The CLI driver against real subprocesses — stdin delivery, shell metacharacters
-  staying inert, NDJSON parsing, graceful degradation on flag drift, exit-code
-  classification, missing binaries
-- Cost accounting — `null` rather than `0` for unknown rates, cached reads billed as
-  input
-- Main process — IPC registration, a full streamed turn with persistence and metering,
+- **Routing** — fall-through, cooldowns, budgets, missing keys, no-splice-after-output,
+  cancellation never becoming a failover
+- **Request shaping** — temperature dropped where it 400s and kept where it isn't
+- **CLI driver** — stdin delivery, shell metacharacters staying inert, NDJSON
+  parsing, flag-drift degradation, exit-code classification, missing binaries
+- **Tool attribution** — MCP calls resolved to the integration that provides them
+- **Permissions** — read-only by default; write mode grants no shell; an unknown
+  value falls back to the safe end
+- **Workspace safety** — `..`, absolute paths and same-prefix siblings all refused
+- **Cost** — `null` rather than `0` for unknown rates; CLI-reported cost preferred
+- **Main process** — IPC surface, a full streamed turn with tool events persisted,
   and the guarantee that no key material crosses to the renderer
 
 ## Install notes
 
 **Electron's own installer is broken on Node 24+.** It extracts its binary with
-`extract-zip@2`, which returns a promise that never settles on recent Node: the event
-loop empties, the process exits `0`, and nothing is written. The install therefore
-*reports success while doing nothing*, and the first launch fails with:
-
-```
-Error: Electron failed to install correctly, please delete node_modules/electron
-and try installing again
-```
-
-That advice doesn't help — reinstalling hits the same bug.
+`extract-zip@2`, which returns a promise that never settles on recent Node: the
+event loop empties, the process exits `0`, and nothing is written — so the install
+reports success while doing nothing, and the first launch fails with *"Electron
+failed to install correctly"*. Reinstalling hits the same bug.
 
 `scripts/ensure-electron.cjs` works around it. Downloading is fine; only extraction
-is broken, so it reuses `@electron/get` for the download and its cache, then extracts
-with the platform's own zip tool (`bsdtar`/`Expand-Archive` on Windows, `ditto` on
-macOS, `unzip` on Linux). It verifies the binary actually landed rather than trusting
-an exit code, and it's a ~80ms no-op once installed.
-
-It runs from `postinstall`, and again from `npm run dev` / `npm start` — belt and
-braces, because some npm configurations block dependency install scripts. If you ever
-need it directly:
+is broken, so it reuses `@electron/get` for the download and extracts with the
+platform's own zip tool (`bsdtar`/`Expand-Archive`, `ditto`, `unzip`). It verifies
+the binary landed rather than trusting an exit code, and is a ~80ms no-op once
+installed. It runs from `postinstall` and again from `dev`/`start`. Manually:
 
 ```bash
 npm run setup
 ```
 
-The typecheck, test suite and renderer build all run without the Electron binary (the
-tests stub the `electron` module), so CI skips the download via
-`AIHUB_SKIP_ELECTRON_SETUP=1`.
+The typecheck, tests and renderer build all run without the Electron binary, so CI
+skips the download via `AIHUB_SKIP_ELECTRON_SETUP=1`.

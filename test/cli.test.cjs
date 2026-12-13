@@ -146,3 +146,46 @@ test('the shipped claude preset passes the prompt on stdin, not as an argv value
   assert.equal(preset.format, 'ndjson')
   assert.ok(!preset.args.some((a) => a.includes('{prompt}')), 'no argv templating of user text')
 })
+
+/* --------------------- tool attribution & permissions ------------------- */
+
+test('MCP tools are attributed to the integration that provides them', () => {
+  const d = cli.describeTool('mcp__Roblox_Studio__insert_model', { name: 'Tree' })
+  assert.equal(d.kind, 'mcp')
+  assert.equal(d.server, 'Roblox Studio')
+  assert.equal(d.tool, 'insert_model')
+})
+
+test('built-in tools are classified so the activity rail can group them', () => {
+  assert.equal(cli.describeTool('Read', { file_path: 'C:/p/a.ts' }).kind, 'read')
+  assert.equal(cli.describeTool('Write', { file_path: 'C:/p/a.ts' }).kind, 'write')
+  assert.equal(cli.describeTool('Bash', { command: 'npm test' }).kind, 'shell')
+  assert.equal(cli.describeTool('WebSearch', { query: 'x' }).kind, 'web')
+  assert.equal(cli.describeTool('Read', { file_path: 'C:/p/a.ts' }).target, 'C:/p/a.ts')
+  // No server for a non-MCP tool, so the rail doesn't invent an integration.
+  assert.equal(cli.describeTool('Read', {}).server, null)
+})
+
+test('a tool with no recognisable target does not fabricate one', () => {
+  const d = cli.describeTool('Glob', { somethingElse: { nested: true } })
+  assert.equal(d.target, null)
+})
+
+test('agents are read-only unless the permission says otherwise', () => {
+  const cfg = { permissionFlags: true }
+  const read = cli.permissionArgs('read', cfg).join(' ')
+  assert.match(read, /--allowedTools/)
+  assert.ok(!/\bWrite\b|\bEdit\b|\bBash\b/.test(read), 'read mode must not grant write or shell')
+
+  const write = cli.permissionArgs('write', cfg).join(' ')
+  assert.match(write, /Edit/)
+  assert.match(write, /Write/)
+  assert.ok(!/\bBash\b/.test(write), 'write mode must not grant shell')
+
+  // An unknown value must fall back to the safe end, not the permissive one.
+  assert.deepEqual(cli.permissionArgs('nonsense', cfg), cli.permissionArgs('read', cfg))
+})
+
+test('permission flags are not sent to CLIs that do not understand them', () => {
+  assert.deepEqual(cli.permissionArgs('write', {}), [])
+})

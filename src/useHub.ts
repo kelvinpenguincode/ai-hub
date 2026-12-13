@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Agent, Attempt, Bootstrap, Conversation, Message, Settings } from './types'
+import type { Agent, Attempt, Bootstrap, Conversation, Message, Settings, ToolEvent } from './types'
 
 /** A tab is a view onto a conversation; closing a tab never deletes history. */
 export interface Tab {
@@ -15,6 +15,7 @@ export interface LiveTurn {
   reasoning: string
   notes: string[]
   attempts: Attempt[]
+  tools: ToolEvent[]
 }
 
 export function useHub() {
@@ -98,6 +99,19 @@ export function useHub() {
         setLive((p) =>
           p[streamId] ? { ...p, [streamId]: { ...p[streamId], attempts: [...p[streamId].attempts, a as Attempt] } } : p,
         ),
+      ),
+      window.hub.onTool(({ streamId, ...ev }) =>
+        setLive((p) => {
+          const turn = p[streamId]
+          if (!turn) return p
+          const tools =
+            ev.phase === 'use'
+              ? [...turn.tools, ev as ToolEvent]
+              : turn.tools.map((t) =>
+                  t.id === ev.id ? { ...t, done: true, isError: ev.isError, preview: ev.preview } : t,
+                )
+          return { ...p, [streamId]: { ...turn, tools } }
+        }),
       ),
       window.hub.onDone(({ streamId, message }) => settle(streamId, message)),
       window.hub.onError(({ streamId, message }) => settle(streamId, message)),
@@ -192,10 +206,37 @@ export function useHub() {
     })
   }, [])
 
-  const setConversationAgent = useCallback(async (id: string, agentId: string) => {
-    const updated = await window.hub.conversations.update({ id, patch: { agentId } })
+  const patchConversation = useCallback(async (id: string, patch: Partial<Conversation>) => {
+    const updated = await window.hub.conversations.update({ id, patch })
     if (updated) setConversations((cs) => cs.map((c) => (c.id === id ? updated : c)))
+    return updated
   }, [])
+
+  const setConversationAgent = useCallback(
+    (id: string, agentId: string) => patchConversation(id, { agentId }),
+    [patchConversation],
+  )
+
+  /** The folder this conversation acts in: its own, else its agent's. */
+  const activeWorkspace = useMemo(
+    () => activeConversation?.workspace || activeAgent?.workspace || null,
+    [activeConversation, activeAgent],
+  )
+
+  const chooseWorkspace = useCallback(async () => {
+    const ws = await window.hub.workspace.pick()
+    if (!ws) return null
+    setSettings((s) => (s ? { ...s, workspaces: [ws, ...s.workspaces.filter((w) => w.id !== ws.id)] } : s))
+    if (activeConversation) await patchConversation(activeConversation.id, { workspace: ws.path })
+    return ws
+  }, [activeConversation, patchConversation])
+
+  const setWorkspace = useCallback(
+    async (p: string | null) => {
+      if (activeConversation) await patchConversation(activeConversation.id, { workspace: p })
+    },
+    [activeConversation, patchConversation],
+  )
 
   const sendMessage = useCallback(
     async (content: string) => {
@@ -223,6 +264,7 @@ export function useHub() {
           reasoning: '',
           notes: [],
           attempts: [],
+          tools: [],
         },
       }))
     },
@@ -244,6 +286,25 @@ export function useHub() {
     setSettings((s) => (s ? { ...s, agents } : s))
   }, [])
 
+  const addAgentFromTemplate = useCallback(async (templateId: string) => {
+    const agent = await window.hub.agents.fromTemplate(templateId)
+    setSettings((s) => (s ? { ...s, agents: [...s.agents, agent] } : s))
+    return agent
+  }, [])
+
+  /** Start a thread with a given agent — the main way to "use an agent". */
+  const startWithAgent = useCallback(
+    async (agentId: string) => {
+      const conv = await window.hub.conversations.create({ agentId })
+      setConversations((cs) => [conv, ...cs])
+      const tab = { id: crypto.randomUUID(), conversationId: conv.id }
+      setTabs((ts) => [...ts, tab])
+      setActiveTabId(tab.id)
+      return conv
+    },
+    [],
+  )
+
   return {
     boot,
     settings,
@@ -255,16 +316,22 @@ export function useHub() {
     activeAgent,
     activeTurn,
     busy: Boolean(activeTurn),
+    activeWorkspace,
     setActiveTabId,
     newChat,
     openInTab,
     closeTab,
     deleteConversation,
     setConversationAgent,
+    patchConversation,
+    chooseWorkspace,
+    setWorkspace,
     sendMessage,
     stop,
     patchSettings,
     saveAgent,
+    addAgentFromTemplate,
+    startWithAgent,
   }
 }
 

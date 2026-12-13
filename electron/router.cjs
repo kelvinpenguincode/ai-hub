@@ -123,7 +123,20 @@ class Router {
    * Run one turn against `chain`, in order.
    * Callbacks: onDelta(text), onReason(text), onNote(str), onAttempt(info).
    */
-  async run({ chain, messages, system, params = {}, conversationId, signal, onDelta, onReason, onNote, onAttempt }) {
+  async run({
+    chain,
+    messages,
+    system,
+    params = {},
+    workspace,
+    conversationId,
+    signal,
+    onDelta,
+    onReason,
+    onNote,
+    onAttempt,
+    onTool,
+  }) {
     const settings = this._settings()
     const order = settings.failoverEnabled ? chain : chain.slice(0, 1)
     if (!order?.length) throw new ProviderError(KIND.FATAL, 'No model selected for this agent.')
@@ -167,12 +180,14 @@ class Router {
           system,
           params,
           settings,
+          workspace,
           apiKey: this._apiKeyFor(model.provider),
           baseURL: model.provider === 'oaicompat' ? settings.oaicompat.baseURL : undefined,
           signal,
           onDelta: wrappedDelta,
           onReason,
           onNote,
+          onTool,
         })
 
         // A clean run means whatever cooldown we had was stale.

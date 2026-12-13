@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Agent } from '../types'
+import type { Agent, Permission } from '../types'
 
 export default function Composer({
   agents,
@@ -9,6 +9,7 @@ export default function Composer({
   onStop,
   busy,
   disabled,
+  permission,
 }: {
   agents: Agent[]
   agentId: string | null
@@ -17,6 +18,7 @@ export default function Composer({
   onStop: () => void
   busy: boolean
   disabled: boolean
+  permission: Permission
 }) {
   const [text, setText] = useState('')
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -74,7 +76,13 @@ export default function Composer({
               ))}
             </select>
           </div>
-          <span>{text.length > 0 ? `${text.length} chars` : ''}</span>
+          <span>
+            {permission === 'read'
+              ? 'read-only'
+              : permission === 'write'
+                ? 'can edit files in the workspace'
+                : 'full access — can run commands'}
+          </span>
         </div>
       </div>
     </div>

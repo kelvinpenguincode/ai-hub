@@ -31,6 +31,10 @@ const PRESETS = {
     // Claude Code takes the system prompt as a real flag, so it does not have
     // to be faked by prepending "[System]" to the conversation text.
     systemFlag: '--append-system-prompt',
+    // Only Claude Code takes --allowedTools in this form; the other CLIs use
+    // their own permission models, so the flags are opted into per preset
+    // rather than sprayed at every command.
+    permissionFlags: true,
     format: 'ndjson',
   },
   'cli:gemini': {
@@ -146,11 +150,62 @@ function launchPlan(command, args) {
 /* ------------------------------- parsing -------------------------------- */
 
 /**
+ * Turn a raw tool call into something worth showing in the activity rail.
+ *
+ * MCP tools arrive namespaced as `mcp__<server>__<tool>`, which is how an
+ * integration like Roblox Studio becomes visible: we can attribute the call
+ * to the server that provides it rather than showing an opaque identifier.
+ */
+function describeTool(name, input) {
+  const mcp = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(name)
+  const server = mcp ? mcp[1].replace(/[-_]+/g, ' ') : null
+  const tool = mcp ? mcp[2] : name
+
+  let target = null
+  if (input && typeof input === 'object') {
+    target =
+      input.file_path ||
+      input.path ||
+      input.pattern ||
+      input.command ||
+      input.url ||
+      input.query ||
+      input.notebook_path ||
+      null
+    if (typeof target !== 'string') target = null
+  }
+
+  return {
+    server,
+    tool,
+    kind: mcp ? 'mcp' : /^(Read|Glob|Grep|NotebookRead)$/.test(tool) ? 'read'
+      : /^(Edit|Write|NotebookEdit)$/.test(tool) ? 'write'
+      : /^(Bash|PowerShell)$/.test(tool) ? 'shell'
+      : /^(WebFetch|WebSearch)$/.test(tool) ? 'web'
+      : /^(Task|Agent)$/.test(tool) ? 'agent'
+      : 'other',
+    target: target ? target.slice(0, 180) : null,
+  }
+}
+
+function previewOf(content) {
+  if (typeof content === 'string') return content.slice(0, 200)
+  if (Array.isArray(content)) {
+    const text = content
+      .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text)
+      .join('\n')
+    if (text) return text.slice(0, 200)
+  }
+  return null
+}
+
+/**
  * Parse one NDJSON line. Tolerant by design: pull text and usage out of
  * whatever shape appears and ignore unrecognised lines, so a CLI changing its
  * event schema degrades rather than breaking the turn.
  */
-function parseNdjsonLine(line, onDelta, state) {
+function parseNdjsonLine(line, onDelta, state, onTool) {
   let obj
   try {
     obj = JSON.parse(line)
@@ -167,6 +222,22 @@ function parseNdjsonLine(line, onDelta, state) {
   if (!isResult && Array.isArray(content)) {
     for (const block of content) {
       if (block?.type === 'text' && block.text) onDelta(block.text)
+      else if (block?.type === 'tool_use') {
+        state.tools.push({ id: block.id, name: block.name })
+        onTool?.({
+          phase: 'use',
+          id: block.id,
+          name: block.name,
+          ...describeTool(block.name, block.input),
+        })
+      } else if (block?.type === 'tool_result') {
+        onTool?.({
+          phase: 'result',
+          id: block.tool_use_id,
+          isError: Boolean(block.is_error),
+          preview: previewOf(block.content),
+        })
+      }
     }
   } else if (!isResult && typeof obj?.delta?.text === 'string') {
     onDelta(obj.delta.text)
@@ -226,8 +297,31 @@ function parseStderrSummary(stderr, state) {
 
 /* -------------------------------- driver -------------------------------- */
 
+/**
+ * Map an agent's permission mode onto CLI flags.
+ *
+ * Default is read-only. An assistant that can silently edit files or run
+ * shell commands on the user's machine is a materially different thing from
+ * one that can read them, so the capability is opt-in per agent rather than
+ * inherited from whatever the CLI happens to default to.
+ */
+function permissionArgs(mode, cfg) {
+  if (!cfg.permissionFlags) return []
+  switch (mode) {
+    case 'write':
+      return ['--allowedTools', 'Read Glob Grep WebFetch WebSearch Edit Write NotebookEdit']
+    case 'full':
+      // Everything the CLI offers, including shell. Only reachable when the
+      // user explicitly selects it against a visible warning in Settings.
+      return ['--permission-mode', 'acceptEdits']
+    case 'read':
+    default:
+      return ['--allowedTools', 'Read Glob Grep WebFetch WebSearch']
+  }
+}
+
 async function run(ctx) {
-  const { model, modelId, messages, system, settings, signal, onDelta, onNote } = ctx
+  const { model, modelId, messages, system, settings, params, workspace, signal, onDelta, onNote, onTool } = ctx
   const preset = PRESETS[modelId] || {}
   const override = (settings.cli && settings.cli[modelId]) || {}
   // Preset flags describe a specific binary. If the user repoints this entry
@@ -248,6 +342,7 @@ async function run(ctx) {
 
   let args = [...(cfg.args || [])]
   if (useSystemFlag) args.push(cfg.systemFlag, system)
+  args.push(...permissionArgs(params?.permissions || 'read', cfg))
 
   const promptVia = cfg.promptVia || (args.some((a) => a.includes('{prompt}')) ? 'argv' : 'stdin')
   if (promptVia === 'argv') args = args.map((a) => (a === '{prompt}' ? prompt : a.replace('{prompt}', prompt)))
@@ -275,11 +370,28 @@ async function run(ctx) {
     credits: null,
     rateLimit: null,
     errorText: null,
+    tools: [],
+  }
+
+  // The workspace is the agent's working directory: it is what makes "read
+  // my project" or "write the plan to a file" act on real files instead of
+  // wherever the app happened to be launched from.
+  let cwd
+  if (workspace) {
+    try {
+      if (fs.statSync(workspace).isDirectory()) cwd = workspace
+    } catch {
+      throw new ProviderError(
+        KIND.FATAL,
+        `Workspace folder not found: ${workspace}. Pick another in the workspace selector.`,
+      )
+    }
   }
 
   const child = spawn(plan.file, plan.argv, {
     shell: false,
     windowsHide: true,
+    cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 
@@ -305,7 +417,7 @@ async function run(ctx) {
       while ((nl = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, nl).trim()
         buffer = buffer.slice(nl + 1)
-        if (line && parseNdjsonLine(line, onDelta, state)) sawAnyJson = true
+        if (line && parseNdjsonLine(line, onDelta, state, onTool)) sawAnyJson = true
         else if (line) rawText += `${line}\n`
       }
     })
@@ -326,7 +438,7 @@ async function run(ctx) {
       // expected stream-json would lose its entire response.
       const tail = buffer.trim()
       if (tail && cfg.format === 'ndjson') {
-        if (parseNdjsonLine(tail, onDelta, state)) sawAnyJson = true
+        if (parseNdjsonLine(tail, onDelta, state, onTool)) sawAnyJson = true
         else rawText += tail
       }
       parseStderrSummary(stderr, state)
@@ -409,4 +521,13 @@ async function run(ctx) {
   }
 }
 
-module.exports = { run, PRESETS, resolveCommand, unwrapNpmShim, launchPlan, parseStderrSummary }
+module.exports = {
+  run,
+  PRESETS,
+  resolveCommand,
+  unwrapNpmShim,
+  launchPlan,
+  parseStderrSummary,
+  describeTool,
+  permissionArgs,
+}

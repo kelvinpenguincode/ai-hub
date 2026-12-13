@@ -2,7 +2,7 @@
 
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { app, BrowserWindow, ipcMain, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron')
 
 const { PROVIDERS, withRates } = require('./catalog.cjs')
 const { createStores } = require('./store.cjs')
@@ -10,6 +10,9 @@ const { KeyVault } = require('./keys.cjs')
 const { UsageLedger } = require('./usage.cjs')
 const { Router } = require('./router.cjs')
 const { PRESETS: CLI_PRESETS } = require('./providers/cli.cjs')
+const { TEMPLATES, seedAgents } = require('./agents.cjs')
+const { detectClis, listMcpServers } = require('./integrations.cjs')
+const workspace = require('./workspace.cjs')
 
 const isDev = !app.isPackaged
 const DEV_URL = 'http://localhost:5173'
@@ -25,49 +28,50 @@ const inflight = new Map()
 
 const uid = () => crypto.randomUUID()
 
-const DEFAULT_AGENTS = [
-  {
-    id: 'agent-general',
-    name: 'General',
-    system: 'You are a helpful, concise assistant.',
-    chain: ['claude-opus-5', 'gpt-5.2', 'gemini-3.8-pro'],
-    params: { effort: 'high', thinking: true, showReasoning: false, maxTokens: 64000 },
-  },
-  {
-    id: 'agent-fast',
-    name: 'Fast & cheap',
-    system: 'Answer directly and briefly.',
-    chain: ['claude-haiku-4-5', 'gpt-5.2-mini', 'gemini-3.8-flash'],
-    params: { effort: 'low', thinking: false, showReasoning: false, maxTokens: 8000 },
-  },
-  {
-    id: 'agent-code',
-    name: 'Coding',
-    system:
-      'You are a senior engineer. Prefer working code over explanation. Match the style of the surrounding code.',
-    chain: ['claude-opus-5', 'gpt-5.2', 'cli:claude'],
-    params: { effort: 'xhigh', thinking: true, showReasoning: true, maxTokens: 64000 },
-  },
-  {
-    id: 'agent-cli',
-    name: 'Subscription only (CLI)',
-    system: 'You are a helpful assistant.',
-    chain: ['cli:claude', 'cli:codex', 'cli:gemini'],
-    params: {},
-  },
-]
-
 function seed() {
   const dir = app.getPath('userData')
   stores = createStores(dir)
   keys = new KeyVault(dir)
 
   stores.settings.mutate((s) => {
-    if (!s.agents || !s.agents.length) s.agents = DEFAULT_AGENTS
     if (!s.oaicompat) s.oaicompat = { baseURL: '', model: 'copilot-chat' }
     if (!s.cli) s.cli = {}
     if (!s.budgets) s.budgets = {}
+    if (!s.workspaces) s.workspaces = []
     if (typeof s.failoverEnabled !== 'boolean') s.failoverEnabled = true
+
+    // Seed against what is actually installed, so a first-run agent isn't a
+    // chain of models this machine cannot reach.
+    const installed = detectClis(s)
+      .filter((c) => c.installed)
+      .map((c) => c.id)
+
+    if (!s.agents || !s.agents.length) {
+      s.agents = seedAgents(installed)
+    } else {
+      // Migrate installs created before agents had roles. The original
+      // defaults are replaced wholesale; anything the user added or edited is
+      // kept and only has the new fields backfilled, so customisation is
+      // never silently discarded.
+      const LEGACY_IDS = new Set(['agent-general', 'agent-fast', 'agent-code', 'agent-cli'])
+      const custom = s.agents.filter((a) => !LEGACY_IDS.has(a.id))
+      const hadOnlyLegacyDefaults = custom.length === 0
+
+      if (hadOnlyLegacyDefaults) {
+        s.agents = seedAgents(installed)
+      } else {
+        for (const a of custom) {
+          a.params ||= {}
+          if (!a.params.permissions) a.params.permissions = 'read'
+          if (!a.icon) a.icon = '●'
+          if (!a.accent) a.accent = '#9aa3b0'
+          if (a.workspace === undefined) a.workspace = null
+        }
+        // Keep the user's agents first; add any role templates they're missing.
+        const have = new Set(custom.map((a) => a.template).filter(Boolean))
+        s.agents = [...custom, ...seedAgents(installed).filter((t) => !have.has(t.template))]
+      }
+    }
   })
 
   usage = new UsageLedger(stores.usage, stores.pricing.get().rates || {})
@@ -93,6 +97,19 @@ function createWindow() {
 
   if (isDev) win.loadURL(DEV_URL)
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+
+  // Surface renderer errors in the terminal. Without this a crash in the UI
+  // is a silent blank window, with the stack trace stuck in a devtools panel
+  // nobody has open.
+  win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+    if (level >= 2) console.error(`[renderer] ${message}  (${sourceId}:${line})`)
+  })
+  win.webContents.on('render-process-gone', (_e, details) =>
+    console.error('[renderer] process gone:', details.reason),
+  )
+  win.webContents.on('did-fail-load', (_e, code, desc) =>
+    console.error(`[renderer] failed to load: ${desc} (${code})`),
+  )
 
   // Keep external links in the user's browser rather than opening a
   // chrome-less Electron window with no address bar.
@@ -233,6 +250,86 @@ function registerIpc() {
     return stores.conversations.get().items
   })
 
+  /* ----------------------------- workspaces ---------------------------- */
+
+  ipcMain.handle('hub:ws:pick', async () => {
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Choose a workspace folder',
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (res.canceled || !res.filePaths.length) return null
+    const dir = res.filePaths[0]
+    const entry = { id: uid(), name: path.basename(dir) || dir, path: dir }
+    stores.settings.mutate((s) => {
+      s.workspaces = (s.workspaces || []).filter((w) => w.path !== dir)
+      s.workspaces.unshift(entry)
+    })
+    stores.settings.flush()
+    return entry
+  })
+
+  ipcMain.handle('hub:ws:forget', (_e, id) => {
+    stores.settings.mutate((s) => {
+      s.workspaces = (s.workspaces || []).filter((w) => w.id !== id)
+    })
+    stores.settings.flush()
+    return stores.settings.get().workspaces
+  })
+
+  ipcMain.handle('hub:ws:list', async (_e, { root, rel }) => {
+    if (!root || !workspace.exists(root)) return { missing: true, entries: [] }
+    return { missing: false, entries: await workspace.listDir(root, rel || '.') }
+  })
+
+  ipcMain.handle('hub:ws:docs', async (_e, { root }) => {
+    if (!root || !workspace.exists(root)) return { missing: true, docs: [] }
+    return { missing: false, docs: await workspace.listDocs(root) }
+  })
+
+  ipcMain.handle('hub:ws:read', async (_e, { root, rel }) => workspace.readFile(root, rel))
+
+  ipcMain.handle('hub:ws:write', async (_e, { root, rel, content }) =>
+    workspace.writeFile(root, rel, content),
+  )
+
+  ipcMain.handle('hub:ws:reveal', (_e, { root, rel }) => {
+    const full = workspace.safeJoin(root, rel || '.')
+    shell.showItemInFolder(full)
+    return true
+  })
+
+  /* ---------------------------- integrations --------------------------- */
+
+  ipcMain.handle('hub:integrations:clis', () => detectClis(stores.settings.get()))
+
+  ipcMain.handle('hub:integrations:mcp', async (_e, cliId) =>
+    listMcpServers(cliId || 'cli:claude', stores.settings.get()),
+  )
+
+  ipcMain.handle('hub:agents:templates', () =>
+    TEMPLATES.map((t) => ({
+      id: t.id,
+      name: t.name,
+      icon: t.icon,
+      accent: t.accent,
+      blurb: t.blurb,
+      needsWorkspace: t.needsWorkspace,
+    })),
+  )
+
+  ipcMain.handle('hub:agents:fromTemplate', (_e, templateId) => {
+    const t = TEMPLATES.find((x) => x.id === templateId)
+    if (!t) throw new Error(`Unknown template: ${templateId}`)
+    const installed = detectClis(stores.settings.get())
+      .filter((c) => c.installed)
+      .map((c) => c.id)
+    const [agent] = seedAgents(installed).filter((a) => a.template === templateId)
+    agent.id = uid()
+    stores.settings.mutate((s) => s.agents.push(agent))
+    stores.settings.flush()
+    return agent
+  })
+
   ipcMain.handle('hub:abort', (_e, streamId) => {
     const ctrl = inflight.get(streamId)
     if (ctrl) ctrl.abort()
@@ -262,12 +359,16 @@ function registerIpc() {
     const turn = (async () => {
       let text = ''
       let reasoning = ''
+      const tools = []
       try {
         const result = await router.run({
           chain: agent.chain,
           messages: conv.messages.map((m) => ({ role: m.role, content: m.content })),
           system: agent.system,
           params: agent.params || {},
+          // Conversation-level workspace wins, so one agent can be pointed at
+          // different projects in different tabs.
+          workspace: conv.workspace || agent.workspace || null,
           conversationId: conv.id,
           signal: ctrl.signal,
           onDelta: (t) => {
@@ -280,6 +381,14 @@ function registerIpc() {
           },
           onNote: (note) => send('hub:note', { streamId, note }),
           onAttempt: (info) => send('hub:attempt', { streamId, ...info }),
+          onTool: (ev) => {
+            if (ev.phase === 'use') tools.push(ev)
+            else {
+              const open = tools.find((t) => t.id === ev.id)
+              if (open) Object.assign(open, { done: true, isError: ev.isError, preview: ev.preview })
+            }
+            send('hub:tool', { streamId, ...ev })
+          },
         })
 
         const msg = {
@@ -287,6 +396,7 @@ function registerIpc() {
           role: 'assistant',
           content: text,
           reasoning: reasoning || undefined,
+          tools: tools.length ? tools : undefined,
           modelId: result.modelId,
           modelLabel: result.label,
           provider: result.provider,
@@ -308,6 +418,7 @@ function registerIpc() {
           role: 'assistant',
           content: text,
           reasoning: reasoning || undefined,
+          tools: tools.length ? tools : undefined,
           error: aborted ? 'Stopped.' : err?.message || String(err),
           errorKind: err?.kind || 'unknown',
           attempts: err?.attempts || null,

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { Message } from '../types'
 import type { LiveTurn } from '../useHub'
+import ToolTrail from './ToolTrail'
 
 function fmt(n: number) {
   return n.toLocaleString()
@@ -19,9 +20,11 @@ function MessageView({ m }: { m: Message }) {
     <div className={`msg ${m.role}`}>
       <div className="msg-head">
         <span className="who">{m.role === 'user' ? 'You' : m.modelLabel || 'Assistant'}</span>
-        {m.switched && <span className="badge switch">failed over</span>}
-        {m.error && <span className="badge err">{m.errorKind || 'error'}</span>}
+        {m.switched && <span className="chip switch">failed over</span>}
+        {m.error && <span className="chip err">{m.errorKind || 'error'}</span>}
       </div>
+
+      {m.tools && m.tools.length > 0 && <ToolTrail tools={m.tools} />}
 
       {m.reasoning && (
         <details className="reason">
@@ -50,8 +53,10 @@ function LiveView({ turn }: { turn: LiveTurn }) {
     <div className="msg assistant">
       <div className="msg-head">
         <span className="who">{current?.label || 'Routing…'}</span>
-        {current?.isFallback && <span className="badge switch">failed over</span>}
+        {current?.isFallback && <span className="chip switch">failed over</span>}
       </div>
+
+      {turn.tools.length > 0 && <ToolTrail tools={turn.tools} live />}
 
       {turn.notes.length > 0 && (
         <div className="notes">
@@ -104,8 +109,9 @@ export default function Chat({ messages, turn }: { messages: Message[]; turn: Li
         <div className="empty">
           <h2>Pick an agent and start typing</h2>
           <p>
-            Each agent has an ordered model chain. If the first model is rate-limited, out of quota or over
-            the budget you set, the next one takes the turn automatically.
+            Each agent has a role, an ordered model chain, and its own permissions. If the first model is
+            rate-limited or out of quota, the next one takes the turn automatically. Set a workspace folder
+            to let an agent read and write real files — everything it touches shows up as it happens.
           </p>
         </div>
       </div>

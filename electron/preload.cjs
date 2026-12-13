@@ -30,6 +30,23 @@ contextBridge.exposeInMainWorld('hub', {
   agents: {
     save: (agent) => ipcRenderer.invoke('hub:agents:save', agent),
     remove: (id) => ipcRenderer.invoke('hub:agents:remove', id),
+    templates: () => ipcRenderer.invoke('hub:agents:templates'),
+    fromTemplate: (templateId) => ipcRenderer.invoke('hub:agents:fromTemplate', templateId),
+  },
+
+  workspace: {
+    pick: () => ipcRenderer.invoke('hub:ws:pick'),
+    forget: (id) => ipcRenderer.invoke('hub:ws:forget', id),
+    list: (p) => ipcRenderer.invoke('hub:ws:list', p),
+    docs: (p) => ipcRenderer.invoke('hub:ws:docs', p),
+    read: (p) => ipcRenderer.invoke('hub:ws:read', p),
+    write: (p) => ipcRenderer.invoke('hub:ws:write', p),
+    reveal: (p) => ipcRenderer.invoke('hub:ws:reveal', p),
+  },
+
+  integrations: {
+    clis: () => ipcRenderer.invoke('hub:integrations:clis'),
+    mcp: (cliId) => ipcRenderer.invoke('hub:integrations:mcp', cliId),
   },
 
   settings: {
@@ -57,6 +74,7 @@ contextBridge.exposeInMainWorld('hub', {
   onReason: (h) => subscribe('hub:reason', h),
   onNote: (h) => subscribe('hub:note', h),
   onAttempt: (h) => subscribe('hub:attempt', h),
+  onTool: (h) => subscribe('hub:tool', h),
   onDone: (h) => subscribe('hub:done', h),
   onError: (h) => subscribe('hub:error', h),
 })

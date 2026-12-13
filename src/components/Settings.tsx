@@ -307,6 +307,30 @@ function AgentsTab({
       </div>
 
       <div className="field">
+        <label>What this agent may do on your machine</label>
+        <select
+          value={draft.params.permissions ?? 'read'}
+          onChange={(e) =>
+            setDraft({ ...draft, params: { ...draft.params, permissions: e.target.value as Agent['params']['permissions'] } })
+          }
+        >
+          <option value="read">Read only — can look at files, cannot change them</option>
+          <option value="write">Can edit files inside the workspace folder</option>
+          <option value="full">Full access — can also run shell commands</option>
+        </select>
+        {draft.params.permissions === 'full' && (
+          <div className="dangerbox" style={{ marginTop: 8, marginBottom: 0 }}>
+            This agent can run commands on your computer without asking. Only use it for agents you trust
+            in folders you are willing to let it change.
+          </div>
+        )}
+        <div className="hint">
+          Applies to CLI-backed models, which is where file and shell access comes from. Agents default to
+          read-only.
+        </div>
+      </div>
+
+      <div className="field">
         <label className="row" style={{ gap: 8 }}>
           <input
             type="checkbox"
