@@ -33,9 +33,15 @@ class UsageLedger {
     return base
   }
 
-  record({ provider, modelId, usage, conversationId, metered = true }) {
+  /**
+   * `reportedCostUsd` wins over the rate table when a provider prices the
+   * turn itself (the Claude CLI does, against the real account). That is
+   * strictly better than multiplying tokens by a rate we would have to guess.
+   */
+  record({ provider, modelId, usage, conversationId, metered = true, reportedCostUsd = null }) {
     const model = this._priced(modelId)
-    const cost = metered ? costOf(model, usage) : null
+    const cost =
+      typeof reportedCostUsd === 'number' ? reportedCostUsd : metered ? costOf(model, usage) : null
     const rec = {
       ts: Date.now(),
       provider,

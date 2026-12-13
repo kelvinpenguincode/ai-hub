@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The Electron binary isn't needed to typecheck, test or build the
+      # renderer — the test suite stubs the electron module — so skip the
+      # ~120MB download and keep CI fast.
+      - name: Install dependencies
+        run: npm ci
+        env:
+          AIHUB_SKIP_ELECTRON_SETUP: '1'
+
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

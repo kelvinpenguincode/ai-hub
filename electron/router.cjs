@@ -31,6 +31,13 @@ class Router {
     this.drivers = drivers || DEFAULT_DRIVERS
     /** @type {Map<string, {until:number, reason:string}>} modelId -> cooldown */
     this.cooldowns = new Map()
+    /** @type {Map<string, {status:string|null, resetsAt:number|null, window:string|null}>} */
+    this.rateLimits = new Map()
+  }
+
+  /** Last known subscription-window state for a model, if it reports one. */
+  rateLimitFor(modelId) {
+    return this.rateLimits.get(modelId) || null
   }
 
   _settings() {
@@ -107,6 +114,7 @@ class Router {
         label: model?.label || modelId,
         provider: model?.provider || null,
         blocked: this.blockedReason(modelId),
+        rateLimit: this.rateLimitFor(modelId),
       }
     })
   }
@@ -176,7 +184,13 @@ class Router {
           usage: res.usage,
           conversationId,
           metered: res.metered !== false,
+          reportedCostUsd: typeof res.costUsd === 'number' ? res.costUsd : null,
         })
+
+        // Some CLIs report how much of the subscription window is left even
+        // on a successful turn; surface it so the rail can show a countdown
+        // before the limit is actually hit.
+        if (res.rateLimit) this.rateLimits.set(modelId, res.rateLimit)
 
         attempts.push({ modelId, label: model.label, outcome: 'ok' })
         onAttempt?.({ modelId, label: model.label, status: 'ok' })
